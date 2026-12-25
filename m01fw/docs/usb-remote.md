@@ -83,7 +83,7 @@ link=1 remote=1 out=CV set_v=5.000 set_a=0.500 v=5.001 a=0.250 in_v=20.056 in_a=
 |---|---|
 | `link` | 1: the P906 answers. With 0, only `link` and `remote` are given |
 | `remote` | 1: a PC is in control |
-| `out` | `OFF`, `CV`, `CC` or `ON`. The P906 says `ON` for about the first 2 s after switching on, whatever the output does, and may say `CC` for a moment while the voltage is stepping up |
+| `out` | `OFF`, `CV`, `CC` or `ON`. The P906 says `ON` for about the first 2 s after switching on, whatever the output does, and may say `CC` for a moment while the voltage is stepping up. It also says `CV` when its input limit holds the voltage down: see [Input limit](#input-limit) |
 | `set_v`, `set_a` | Set voltage and current limit |
 | `v`, `a` | Measured output. `nan` until the M01 has read the P906's calibration |
 | `in_v`, `in_a` | Input voltage and current of the P906 |
@@ -118,6 +118,12 @@ Go by the number. The texts may change.
 ## Measuring
 
 The M01 reads the P906 about 10 times a second, and less often while it is sending settings. After a change, the next reading may be from before the output settled. Wait at least 0.3 s, or until `n` has gone up by 2 or more, before you use a reading. For anything faster, use an oscilloscope.
+
+### Input limit
+
+The P906 limits the current it draws from its own supply ("Input Current Limit", page 1/6 of its menu). When it reaches that limit, it lowers the output voltage, but **`out` stays `CV` and `err` stays 0**. For example, set to 12 V with a 24 V supply and a 3 A limit, it gave only 7.5 V at 8 A.
+
+So compare `v` with `set_v`. If `v` is clearly lower while `out` is `CV`, check `in_a` against the limit. Raise the limit only as far as the P906's supply and its cable allow.
 
 ## Example in Python
 
