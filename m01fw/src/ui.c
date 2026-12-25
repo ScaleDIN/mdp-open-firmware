@@ -96,6 +96,14 @@ static bool settings_dirty;
 static void beep(uint32_t ms) { if (!set.muted) ui_hal_beep(ms); }
 bool ui_sound_on(void) { return !set.muted; }
 
+/* No pure red or green: on the P906 those mean CC and CV. Index 0 is the stock slot 0 blue. */
+static const struct { const char *name; uint16_t rgb565; } led_colors[] = {
+    { "BLUE", 0x0012 }, { "CYAN", 0x0412 }, { "PURPLE", 0x9012 },
+    { "YELLOW", 0x9480 }, { "WHITE", 0x630C }, { "DARK", 0x0000 },
+};
+#define LED_COLORS ((int)(sizeof led_colors / sizeof led_colors[0]))
+uint16_t ui_led_color(void) { return led_colors[set.led_color].rgb565; }
+
 static void show_toast(const char *s, uint16_t c, uint32_t now, uint32_t ms)
 {
     snprintf(toast, sizeof toast, "%s", s);
@@ -118,6 +126,7 @@ void ui_init(const ui_settings_t *s, const uint8_t id[4])
     set = *s;
     if (set.wheel_up_inc > 1) set.wheel_up_inc = 0;   /* erased on pages saved by older firmware */
     if (set.confirm_set > 1) set.confirm_set = 0;
+    if (set.led_color >= LED_COLORS) set.led_color = 0;
     memcpy(dev_id, id, 4);
     full = true;
 }
@@ -257,14 +266,15 @@ void ui_input(uint8_t keys, int dmenu, int dvalue, uint32_t now)
         break;
     case SCR_MENU: {
         int d = dmenu + dvalue;
-        if (d) { menu_sel += d; if (menu_sel < 0) menu_sel = 0; if (menu_sel > 5) menu_sel = 5; }
+        if (d) { menu_sel += d; if (menu_sel < 0) menu_sel = 0; if (menu_sel > 6) menu_sel = 6; }
         if (keys & 2) {
             if (menu_sel == 0) { set.muted = !set.muted; settings_dirty = true; if (!set.muted) beep(30); }
             if (menu_sel == 1) { set.beep_cc = !set.beep_cc; settings_dirty = true; }
             if (menu_sel == 2) { set.key_click = !set.key_click; settings_dirty = true; }
             if (menu_sel == 3) { set.wheel_up_inc = !set.wheel_up_inc; settings_dirty = true; }
             if (menu_sel == 4) { set.confirm_set = !set.confirm_set; settings_dirty = true; }
-            if (menu_sel == 5) pair_req = true;
+            if (menu_sel == 5) { set.led_color = (uint8_t)((set.led_color + 1) % LED_COLORS); settings_dirty = true; }
+            if (menu_sel == 6) pair_req = true;
         }
         if (keys & 16) { scr = menu_from; full = true; }
         break;
@@ -585,19 +595,20 @@ static void draw_menu(uint32_t now)
     static int last_sel = -1;
     static ui_settings_t last;
     if (full || last_sel != menu_sel || memcmp(&last, &set, sizeof set) != 0) {
-        char it[6][32];
+        char it[7][32];
         snprintf(it[0], sizeof it[0], "Sound          %s", set.muted ? "MUTED" : "ON");
         snprintf(it[1], sizeof it[1], "Beep on CC     %s", set.beep_cc ? "ON" : "OFF");
         snprintf(it[2], sizeof it[2], "Key click      %s", set.key_click ? "ON" : "OFF");
         snprintf(it[3], sizeof it[3], "Wheel up       %s", set.wheel_up_inc ? "+" : "-");
         snprintf(it[4], sizeof it[4], "Apply edits  %7s", set.confirm_set ? "CONFIRM" : "LIVE");
-        snprintf(it[5], sizeof it[5], "Pair (ID %02X%02X%02X%02X)", dev_id[0], dev_id[1], dev_id[2], dev_id[3]);
-        for (int i = 0; i < 6; i++) {
+        snprintf(it[5], sizeof it[5], "LED when off %7s", led_colors[set.led_color].name);
+        snprintf(it[6], sizeof it[6], "Pair (ID %02X%02X%02X%02X)", dev_id[0], dev_id[1], dev_id[2], dev_id[3]);
+        for (int i = 0; i < 7; i++) {
             bool sel = i == menu_sel;
             uint16_t bg = sel ? C_SEL : C_BG;
-            int y = BAR_H + 4 + i * 27;
-            gfx_fill(4, y, CW - 4, 26, bg);
-            gfx_text(&font_med, 14, y + 2, it[i], C_TEXT, bg);
+            int y = BAR_H + 2 + i * 23;        /* 7 rows end above the toast band (y 186) */
+            gfx_fill(4, y, CW - 4, 23, bg);
+            gfx_text(&font_med, 14, y, it[i], C_TEXT, bg);
         }
         last_sel = menu_sel;
         last = set;

@@ -27,7 +27,7 @@ Sources:
 | higher pages | Settings (language, LED colour, grid/menu positions, RX IDs: `*_From_STMFlash`) |
 
 Bootloader V3.65D jump condition (0x080062D8): key A (PE6) not held **and** `(*(u32*)0x08008000 & 0x2FFF0000) == 0x20000000`. So the initial SP must be **below 0x20010000**; top-of-64K-RAM fails, and the unit silently sits in DFU. There's no checksum.
-Flashing over SWD needs `mode=NORMAL reset=SWrst`; erasing in `mode=HOTPLUG` fails while the app runs. Hold **A** while powering up to enter DFU.
+Flashing over SWD needs `mode=NORMAL reset=SWrst`; erasing in `mode=HOTPLUG` fails while the app runs. Hold **A** while powering up to enter DFU. Holding **B** (PE5, checked first at 0x0800620A) shows a hardware-info screen and loops forever, so the app never sees B at power-on. C, D and E are not checked.
 
 ## SWD
 - **SWDIO = USB D+, SWCLK = USB D−** (PA13/PA14 are shared with the micro-USB). An ST-Link can connect through a micro-USB breakout without opening the case. RDP is off.
@@ -71,11 +71,47 @@ From mdp_commander (to be cross-checked against both firmwares):
 Verified with our firmware (2026-11-09):
 - Both stock firmwares use the same radio registers: EN_AA=1, EN_RXADDR=1, SETUP_RETR=0x1A, RF_SETUP=0x0F, CONFIG 0x0E (TX) / 0x0F (RX), RX_PW_P0=32. SETUP_AW stays at its default (5 bytes).
 - **P906 pairing mode:** in the P906 menu, open page 2/6 "TX and RX Addr" and start "Match RX Addr..". It then listens on channel 78 at FF FF FF FF FF.
-- The M01 sends type 5 `'M'` and the P906 replies with its 4-byte ID (this unit: `0B 3D C1 C1`). The M01 then sends type 6 `addr[5] (register order) + channel`, and the P906 replies type 6 `"OK" 02`. Afterwards it answers on the new address immediately, with the address bytes in the same order as sent.
+- The M01 sends type 5 `'M'` and the P906 replies with its 4-byte ID (this unit: `0B 3D C1 C1`). The M01 then sends type 6 `addr[5] (register order) + channel`, and the P906 replies type 6 `"OK" 02`. Afterwards it answers on the new address immediately, with the address bytes in the same order as sent. **But it only switches once its "OK" has been auto-ACKed** (TX_DS, checked at P906 3.01 `0x08017034`); on MAX_RT it stays on channel 78. The ACK goes out about 130 µs after RX_DR, so the M01 must not drop CE or change channel right after receiving the "OK".
 - Stock M01 v1.34 stores the ID at 0x0803C000 as one byte per u16 (`0b00 3d00 c100 c100`).
+- The settings block has room for 6 IDs before the next field at +0x30, so slot N is assumed to be at `0x0803C000 + 8*(N-1)`; only slot 1 has been seen in use.
+- Our firmware imports this pairing when it has none of its own: `AddrN`/`FreqN` from `RX_ADDR.TXT` on the W25Q64 (read-only FAT reader in `m01fw/src/stock.c`) plus the ID above. Tested on synthetic FAT images only.
 - Our firmware saves `{magic 'M0LC', addr[5], ch, id[4]}` at 0x08040000.
 - Input source info (patched P906 only, version 3.01PD2, `tools/pdfix.py`): type 0x0D with `id[4]`. The 12-byte reply is version 1, PD state, tx queue state, contract type (1 fixed, 2 PPS), request sent, PDO count, contract mV, mA, adaptor max fixed-PDO W (u16 LE). PDO count 0 means no PD source: barrel jack or non-PD USB-C, which the board can't tell apart.
 - Status poll = type 7 with `id[4], slot 0, blink 1`. The reply is 0x1C bytes: err, lock, temp BCD (35.5 °C), state, input V BCD (20.056 V), input I BCD (0.110 A), 4 raw ADC V/I pairs, set V BCD, set I BCD.
+
+## MDP-L1060 electronic load (not supported)
+The open firmware only polls with type 7 and doesn't check the device type, so an L1060 won't work with it. Stock M01 V1.34.098 does support the load. Everything below comes from static analysis of that image (`dump/m01_flash_1.bin`). **None of it has been tested against a real L1060**, and the load's own firmware was not available. Addresses are in the stock M01 app.
+
+Device type (byte array at RAM 0x200045B8, per slot): 0 none, 1 P905, 2 P906, 3 L1060 (name selection at 0x0800B00C). It is learned from:
+- the type 6 pairing reply: 3-byte payload → third byte is the type (the P906 sends `"OK" 02`); 2-byte payload → type 1
+- the type 9 reply: length 6 → `f[7]`, length 0x0E → `f[0x0F]`, length 5 or 0x0D → type 1
+
+Polls and commands use frame **type 0x0A** in place of type 7 (0x0801B34E). Stock's checksum error for this frame names it `SETTING_DATA_PROTOCOL_HEAD_IELECLOAD`. The header matches type 7: `0A, len, id[4], slot, blink`, then the command at `f[8]`, and the usual XOR checksum seeded with 0x88. Builder at 0x0801B0D0, dispatcher at 0x0801A400:
+
+| Sub | Command bytes | Value | Likely meaning (inferred) |
+|---|---|---|---|
+| 0 | `03 03` + 3 bytes | 5-digit BCD | Voltage setpoint (same code as the P906) |
+| 1 | `02 03` + 3 bytes | 5-digit BCD | Current setpoint (same code as the P906) |
+| 2 | `0B 01 x` | mode byte | Select mode |
+| 3 | `0C 01 x` | state byte | Input on/off |
+| 4 | `0D 03` + 3 bytes | 24-bit big-endian binary | CR or CP setpoint |
+| 5 | `0E 03` + 3 bytes | 6-digit BCD | CR or CP setpoint |
+| 6 | `0F 01 01` | none | Unknown action |
+| 7 | `10 0C` + 4 × 3 bytes | 5-digit BCD, four fields | Probably dynamic test (Curr A, Time A, Curr B, Time B) |
+| 8 | `11 01 01` | none | Unknown action |
+| 9 | `12 01 01` | none | Unknown action |
+| 10 | `13 03` + 3 bytes | 5-digit BCD | Unknown; reuses the first sub 7 field |
+
+Sub 0 and 1 go out as type 0x0A only for an L1060, and the same builder serves type 7 for the P906.
+
+Type 0x0A reply (parser at 0x0801AED0, offsets are frame bytes):
+- `f[2]` error, `f[3]` lock, `f[4..5]` 2-byte BCD (same position as the P906 temperature)
+- `f[6]` high nibble = mode (round-trips with sub 2), low nibble = state (round-trips with sub 3). The numeric mode values were not mapped to the `CC/CV/CR/CP` labels
+- `f[7..9]`, `f[0x0A..0x0B]`, `f[0x0C..0x0E]`: BCD readings, meaning unconfirmed
+- `f[0x0F..0x18]`: two 5-byte V/I samples (P906 uses 3-byte raw ADC pairs in its own layout)
+- If `len >= 0x18`: `f[0x19]` is a command code (2, 3, 0x0D or 0x0E) and `f[0x1B..0x1D]` its setpoint readback, same encoding as the matching command
+
+To add support: capture real traffic between stock M01 firmware and an L1060 first. The open questions are the mode numbering, the units for 0x0D/0x0E, the meaning of the three readings, and the actions behind 0x0F, 0x11, 0x12 and 0x13. The load-side test features are named in stock strings: Battery, Dynamic Test, OCP Test, Internal Resis.
 
 ## Plan for replacement firmware
 1. ~~Back up the full flash over SWD~~ (done, see above). Rig: USB-A socket, 4-pin row: GND→GND, D+→SWDIO, D−→SWCLK, VBUS→5V.

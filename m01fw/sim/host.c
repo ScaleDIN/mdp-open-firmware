@@ -174,6 +174,15 @@ int main(void)
     ui_input(0, 1, 0, now); ui_input(2, 0, 0, now);   /* Apply edits -> CONFIRM */
     ui_redraw(); ui_draw(now);
     shot("7b_menu_options");
+    if (ui_led_color() != 0x0012) { printf("FAIL: default LED colour\n"); return 1; }
+    ui_input(0, 1, 0, now); ui_input(2, 0, 0, now);   /* LED when off -> CYAN */
+    ui_settings_t saved;
+    if (!ui_take_settings(&saved) || saved.led_color != 1 || ui_led_color() != 0x0412) { printf("FAIL: LED colour select\n"); return 1; }
+    ui_redraw(); ui_draw(now);
+    shot("7c_menu_led");
+    for (int i = 0; i < 5; i++) ui_input(2, 0, 0, now);   /* wraps back to the first colour */
+    if (ui_led_color() != 0x0012) { printf("FAIL: LED colour wrap\n"); return 1; }
+    ui_input(0, -1, 0, now);                              /* restore the selection for the tests below */
     ui_input(16, 0, 0, now);               /* back to main */
     st.state = 2; st.has_set = true; st.set_mV = 5000; st.set_mA = 500;
     now += 3000; ui_status(&st, true, 5000, 200, now);

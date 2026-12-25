@@ -8,16 +8,16 @@
 #include "radio.h"
 #include "mdp.h"
 #include "config.h"
+#include "stock.h"
 #include "ui.h"
 
-/* Address/channel given to the P906 when pairing: same as this unit's stock
- * RX_ADDR.TXT (Addr1=b1:61:a:29:21, Freq1=2416 MHz), in register order. */
-static const uint8_t PAIR_ADDR[5] = { 0xB1, 0x61, 0x0A, 0x29, 0x21 };
-#define PAIR_CH      16
+#define STOCK_ID_PAGE ((const uint16_t *)0x0803C000u)   /* stock v1.34 settings */
+#define MCU_UID       ((const uint32_t *)0x1FFFF7E8u)
+#define KEY_PAIR     KEY_C                  /* held at power-on: pair (the bootloader takes A = DFU and B = hardware info) */
 #define MATCH_CH     78                     /* P906 listens here in "Match RX Addr.." */
 static const uint8_t MATCH_ADDR[5] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 #define PAIR_TIMEOUT_MS 30000
-#define LED_SLOT0_COLOR 0x0012              /* stock M01 settings 0x0803C030: slot 0 colour */
+#define LED_NOT_SENT 0xFFFFFFFFu            /* never a colour: forces a resend */
 #define POLL_MS 100
 #define LINK_LOST_FAILS 5
 
@@ -40,6 +40,7 @@ struct dbg {
 static link_cfg_t cfg;
 static bool paired;
 static mdp_cal_t cal;
+static uint32_t led_sent = LED_NOT_SENT;    /* colour the P906 last confirmed */
 
 void ui_hal_beep(uint32_t ms) { beep(ms); }
 
@@ -59,8 +60,11 @@ static bool status_req(uint8_t req[32], mdp_status_t *st)
 static bool get_cal(void)
 {
     uint8_t req[32], resp[32];
-    mdp_req9(req, cfg.id, 0, LED_SLOT0_COLOR);
-    return mdp_exchange(req, 9, resp, 30) == XCH_OK && mdp_parse9(resp, cfg.id, &cal);
+    uint16_t color = ui_led_color();
+    mdp_req9(req, cfg.id, 0, color);
+    if (mdp_exchange(req, 9, resp, 30) != XCH_OK || !mdp_parse9(resp, cfg.id, &cal)) return false;
+    led_sent = color;
+    return true;
 }
 
 /* Input source info, roughly once a second; backs off on a P906 without the patch. */
@@ -81,10 +85,49 @@ static void poll_pd(uint32_t now)
     next = now + (misses >= 3 ? 10000u : 1000u);
 }
 
+/* Address/channel given to a P906 when pairing: slot 1 of the stock RX_ADDR.TXT
+ * if this M01 has one, so going back to stock keeps working; otherwise unique
+ * to this M01, so two sets in range don't share an address. */
+static void own_link(link_addr_t *l)
+{
+    static char txt[1024];
+    if (!stock_read_file(txt, sizeof txt) || !stock_parse(txt, 0, l)) link_from_uid(MCU_UID, l);
+}
+
+/* First start after stock firmware: take over its pairing. Uses the first slot
+ * whose P906 answers. If none does (switched off), slot order decides for this
+ * session and nothing is saved here, so the next start looks again. */
+static bool import_stock(void)
+{
+    static char txt[1024];
+    if (!stock_read_file(txt, sizeof txt)) return false;
+    link_cfg_t none = cfg, first = cfg;
+    bool have = false;
+    for (int s = 0; s < STOCK_SLOTS; s++) {
+        link_addr_t l;
+        if (!stock_id(STOCK_ID_PAGE, s, cfg.id) || !stock_parse(txt, s, &l)) continue;
+        memcpy(cfg.addr, l.addr, 5);
+        cfg.channel = l.channel;
+        cfg.magic = LINK_MAGIC;
+        if (!have) { first = cfg; have = true; }
+        use_link();
+        for (int i = 0; i < 5; i++) {
+            uint8_t req[32];
+            mdp_status_t st;
+            mdp_poll7(req, cfg.id, 0);
+            if (status_req(req, &st)) { config_save(&cfg); return true; }
+        }
+    }
+    cfg = have ? first : none;
+    return have;
+}
+
 /* Stock-compatible Auto Match. Returns true when paired, linked and saved. */
 static bool pair(void)
 {
     uint8_t req[32], resp[32], id[4];
+    link_addr_t link;
+    own_link(&link);
     ui_pair_screen("searching...", COL_INFO, PAIR_TIMEOUT_MS / 1000);
     keys_pressed();
     radio_set_channel(MATCH_CH);
@@ -110,44 +153,51 @@ static bool pair(void)
         ui_pair_screen("no P906 found", COL_BAD, -1);
     } else {
         char b[32];
-        snprintf(b, sizeof b, "found %02X%02X%02X%02X", id[0], id[1], id[2], id[3]);
+        snprintf(b, sizeof b, "found %02X%02X%02X%02X ch%u", id[0], id[1], id[2], id[3], link.channel);
         ui_pair_screen(b, COL_OK, -1);
+        link_cfg_t old = cfg, n = cfg;
+        memcpy(n.addr, link.addr, 5);
+        n.channel = link.channel;
+        memcpy(n.id, id, 4);
+        n.magic = LINK_MAGIC;
+        /* The P906 switches to the new address only once its "OK" reply has been
+         * ACKed (3.01 @0x08017034); otherwise it keeps listening on the match
+         * channel. So stay to ACK repeats of the "OK", then check the new address,
+         * and if it isn't there go back and dispatch again. */
         bool assigned = false;
-        for (int i = 0; i < 40 && !assigned; i++) {
-            mdp_dispatch(req, PAIR_ADDR, PAIR_CH);
-            assigned = mdp_exchange(req, 6, resp, 30) == XCH_OK;
-        }
-        if (!assigned) {
-            dbg.pair_result = 3;
-            ui_pair_screen("P906 didn't confirm", COL_BAD, -1);
-        } else {
-            link_cfg_t n = cfg;
-            memcpy(n.addr, PAIR_ADDR, 5);
-            n.channel = PAIR_CH;
-            memcpy(n.id, id, 4);
-            n.magic = LINK_MAGIC;
+        for (uint32_t t = millis(); !ok && millis() - t < 10000; ) {
+            radio_set_channel(MATCH_CH);
+            radio_set_address(MATCH_ADDR);
+            bool sent = false;
+            for (int i = 0; i < 20 && !sent; i++) {
+                mdp_dispatch(req, link.addr, link.channel);
+                sent = mdp_exchange(req, 6, resp, 30) == XCH_OK;
+            }
+            if (sent) { assigned = true; radio_linger(15); }
             cfg = n;
             use_link();
             mdp_status_t st;
-            for (uint32_t t = millis(); !ok && millis() - t < 10000; ) {
+            for (uint32_t v = millis(); !ok && millis() - v < 1000; ) {
                 mdp_poll7(req, cfg.id, 0);
                 ok = status_req(req, &st);
             }
-            if (ok) {
-                config_save(&cfg);
-                paired = true;
-                cal.valid = false;
-                ui_set_id(cfg.id);
-                dbg.pair_result = 1;
-                ui_pair_screen("paired!", COL_OK, -1);
-                if (ui_sound_on()) { beep(40); delay_ms(120); beep(40); }
-            } else {
-                dbg.pair_result = 4;
-                ui_pair_screen("no reply on new address", COL_BAD, -1);
-            }
+        }
+        if (ok) {
+            config_save(&cfg);
+            paired = true;
+            cal.valid = false;
+            ui_set_id(cfg.id);
+            dbg.pair_result = 1;
+            ui_pair_screen("paired!", COL_OK, -1);
+            if (ui_sound_on()) { beep(40); delay_ms(120); beep(40); }
+        } else {
+            cfg = old;
+            dbg.pair_result = assigned ? 4 : 3;
+            snprintf(b, sizeof b, assigned ? "no reply on ch %u" : "P906 didn't confirm", link.channel);
+            ui_pair_screen(b, COL_BAD, -1);
         }
     }
-    delay_ms(1200);
+    delay_ms(ok ? 1200 : 4000);
     if (!ok && paired) use_link();             /* back to the old link */
     ui_pair_screen(NULL, 0, 0);
     return ok;
@@ -162,14 +212,20 @@ int main(void)
     paired = config_load(&cfg);
     if (!paired) memset(cfg.id, 0, 4);
     dbg.paired = paired;
+    dbg.radio_ok = radio_init(paired ? cfg.channel : MATCH_CH);
+    if (!paired && dbg.radio_ok) dbg.paired = paired = import_stock();
     ui_init(&cfg.ui, cfg.id);
     if (ui_sound_on()) beep(40);
 
-    dbg.radio_ok = radio_init(paired ? cfg.channel : PAIR_CH);
     if (paired) use_link();
     ui_link(false);
     if (!dbg.radio_ok) ui_toast("RADIO FAULT", COL_BAD, millis(), 60000);
     else if (!paired) ui_toast("NOT PAIRED: MENU > PAIR WITH P906", COL_BAD, millis(), 60000);
+
+    if (dbg.radio_ok && (keys_state() & (1u << KEY_PAIR))) {
+        pair();
+        ui_redraw();
+    }
 
     int32_t last_m = enc_count(ENC_MENU), last_v = enc_count(ENC_VALUE);
     uint32_t next_poll = 0, next_draw = 0;
@@ -195,7 +251,10 @@ int main(void)
                 continue;
             }
             if (paired) {
-                if (!cal.valid) { dbg.cal_ok = get_cal(); if (cal.valid) dbg.cal = cal; }
+                if (!cal.valid || led_sent != ui_led_color()) {  /* the same request sets the colour */
+                    dbg.cal_ok = get_cal();
+                    if (cal.valid) dbg.cal = cal;
+                }
                 uint8_t req[32];
                 if (!have_cmd)               mdp_poll7(req, cfg.id, 0);
                 else if (c.kind == UC_SET_V) mdp_set_mV(req, cfg.id, 0, c.value);
@@ -228,11 +287,16 @@ int main(void)
                     ui_status(&st, cal.valid, mv, ma, now);
                     ui_link(true);
                     dbg.linked = 1;
-                    GPIOB->ODR ^= 1u << LED_BLUE_PIN;
+                    led_link(1);
                     if (!have_cmd) poll_pd(now);
                 } else {
                     dbg.polls_fail++;
-                    if (++fails >= LINK_LOST_FAILS) { ui_link(false); dbg.linked = 0; }
+                    if (++fails >= LINK_LOST_FAILS) {
+                        ui_link(false);
+                        dbg.linked = 0;
+                        led_link(0);
+                        led_sent = LED_NOT_SENT;   /* the P906 may have restarted */
+                    }
                 }
             }
             if (ui_take_settings(&cfg.ui)) config_save(&cfg);

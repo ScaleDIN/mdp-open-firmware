@@ -26,7 +26,7 @@ SECTOR = 512
 FILLER_SECTORS = 8
 MAXL = 16
 CRLF = '\r\n'
-EIP = 0x0802CCA9                # app reset handler (stock start-address record)
+EIP = 0x0802CCA9                # P906 stock reset handler; replaced by the input's own start address
 
 def rec(typ, addr, data):
     b = bytes([len(data), (addr >> 8) & 0xFF, addr & 0xFF, typ]) + bytes(data)
@@ -93,6 +93,8 @@ def build(ih):
 
 if __name__ == '__main__':
     ih = IntelHex(sys.argv[1])
+    if ih.start_addr and 'EIP' in ih.start_addr:
+        EIP = ih.start_addr['EIP']
     text = build(ih)
     open(sys.argv[2], 'wb').write(text.encode())
     # self-check with a plain parser (intelhex refuses the repeated type-05

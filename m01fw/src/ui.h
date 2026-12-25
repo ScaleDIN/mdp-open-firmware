@@ -18,9 +18,12 @@ typedef struct {
     /* added later: old pages read 0xFF here, ui_init maps anything but 0/1 to 0 */
     uint8_t wheel_up_inc;     /* value wheel rolled up (towards the rear) increases */
     uint8_t confirm_set;      /* wheel edits of V/I wait for APPLY */
+    uint8_t led_color;        /* P906 LED colour while output is off: palette index */
+    uint8_t pad2;
 } ui_settings_t;
 
 bool ui_sound_on(void);       /* for beeps outside the UI (boot, pairing) */
+uint16_t ui_led_color(void);  /* selected P906 LED colour, RGB565 */
 
 typedef enum { UC_NONE, UC_SET_V, UC_SET_I, UC_OUT_ON, UC_OUT_OFF, UC_PAIR } ui_cmd_kind_t;
 typedef struct { ui_cmd_kind_t kind; uint32_t value; } ui_cmd_t;

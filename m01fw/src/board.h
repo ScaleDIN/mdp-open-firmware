@@ -55,3 +55,4 @@ void system_init(void);
 uint32_t millis(void);
 void delay_ms(uint32_t ms);
 void beep(uint32_t ms);
+void led_link(int on);   /* blue status LED: steady and dim while linked */

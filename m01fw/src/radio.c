@@ -15,6 +15,7 @@ enum { CONFIG = 0x00, EN_AA = 0x01, EN_RXADDR = 0x02, SETUP_AW = 0x03, SETUP_RET
 enum { R_REG = 0x00, W_REG = 0x20, R_RX_PAYLOAD = 0x61, W_TX_PAYLOAD = 0xA0,
        FLUSH_TX = 0xE1, FLUSH_RX = 0xE2, NOP = 0xFF };
 enum { RX_DR = 0x40, TX_DS = 0x20, MAX_RT = 0x10 };
+#define ACK_US 250    /* 130 us turnaround + ~40 us ACK, with margin */
 #define CFG_TX 0x0E   /* PWR_UP | CRC 2 bytes, PRIM_TX */
 #define CFG_RX 0x0F   /* same + PRIM_RX */
 
@@ -139,10 +140,24 @@ bool radio_rx(uint8_t p[RADIO_PAYLOAD], uint32_t timeout_ms)
     while (millis() - t0 < timeout_ms) {
         if (cmd(NOP) & RX_DR) { got = true; break; }
     }
+    if (got) udelay(ACK_US);     /* the auto-ACK goes out after RX_DR: don't cut it off */
     CE_L();
     if (got) {
         rbuf(R_RX_PAYLOAD, p, RADIO_PAYLOAD);
         wreg(STATUS, RX_DR);
     }
     return got;
+}
+
+void radio_linger(uint32_t ms)
+{
+    CE_L();
+    wreg(CONFIG, CFG_RX);
+    wreg(STATUS, RX_DR | TX_DS | MAX_RT);
+    cmd(FLUSH_RX);
+    CE_H();
+    delay_ms(ms);
+    CE_L();
+    cmd(FLUSH_RX);
+    wreg(STATUS, RX_DR);
 }

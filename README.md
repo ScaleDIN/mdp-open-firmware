@@ -7,11 +7,11 @@ Notes, backups and tools from recovering a Miniware **MDP-P906** (board `P906-DI
 | Path | What it is |
 |---|---|
 | `backup/` | Files from the P906's `P906_APP` drive before it was formatted (`*.CFG`/`*.PRM` calibration/config, `Q_SET.TXT`, `RX_ADDR.TXT`) |
-| `patched/M01_open_firmware.hex` | Compiled open M01 firmware from `m01fw/`. Flash over SWD; not tried through the M01's DFU bootloader. |
-| `patched/MDP_P906_v3.01_pdinfo.hex` | Current P906 patch, built by `tools/pdfix.py`: USB-PD charger compatibility plus reporting the PD contract to the M01. |
+| `patched/M01_open_firmware.hex` | Compiled open M01 firmware from `m01fw/`. Flash over SWD, or copy `M01_open_firmware_dfu.hex` to the DFU drive (hold A while plugging in USB). DFU confirmed working. |
+| `patched/MDP_P906_v3.01_pdinfo.hex` | Earlier P906 patch (`3.01PD2`), built by `tools/pdfix.py`: USB-PD charger compatibility plus reporting the PD contract to the M01. |
+| `patched/MDP_P906_v3.01_pdpage.hex` | Latest P906 patch (`3.01PD5`): everything in `pdinfo`, plus a status LED (output off = channel colour, CC = red, CV = green, fault = blinking red; the fault blink is untested) and the USB-PD contract on the "Input Current Limit" page (1/6), under `MAX`: for example `20V 100W`, `PD WAIT` while negotiating, or `NO PD` for the barrel jack or a non-PD charger. Use the `_dfu.hex` variant for DFU. Tested on one unit, with a USB-C PD charger and the barrel jack. |
 | `patched/MDP_P906_v3.01_pdfix.hex` | Earlier build with the USB-PD compatibility changes only. |
 | `patched/*_dfu.hex` | The same images re-laid out for the DFU drive by `tools/dfuhex.py`. **Use these for DFU on current Windows.** DFU-only: other tools may reject the repeated filler records. |
-| `patched/MDP_P906_v3.01_pd28v.hex` | Experimental 28 V USB-PD patch. **Not flashed and not recommended** (see below). |
 | `tools/` | Python analysis scripts (capstone-based disassembly, dump analysis, hex patch + verify) |
 | `notes/claude-memory/` | Condensed findings kept as project memory |
 | `photos/` | Board photos (P906 MCU area, USB-C input area, P906 DC/DC board, M01 mainboard V1.3) |
@@ -73,7 +73,7 @@ The DFU drive is a FAT12 disk emulated in RAM. Pre-filled dummy entries take clu
 - **USB-PD**: understands fixed, PPS and EPR (AVS) offers. It requests 5 V, then the highest voltage up to **20 V**. It enters EPR mode but still requests 20 V (`0x0801ED92: movw r0, #20000`).
 - **Input current limit**: a DAC-driven hardware limiter set to the negotiated PD current, minus a small margin. "Unlimit" means "the charger's advertised current", not truly unlimited. Anything above **3 A needs a 5 A e-marked cable**. Confirmed: MAX 5.00 A with a strong charger and a good cable, so 100 W in.
 - **Current Limit Mode** (Normal / Unlimit) only toggles GPIO **PE5**.
-- **28 V patch** (`patched/`): a one-instruction change, 20000 → 28000 mV. **Not flashed.** The USB-C input switch is an **AON7409** (−30 V VDS, ±25 V VGS). That leaves too little margin at 28 V, and the gate may see the full input voltage. The K34 diode is a 40 V Schottky and isn't the issue. Treat **20 V × 5 A** as the USB-C ceiling, and use the 30 V barrel jack for more power.
+- **Do not raise the USB-C voltage above 20 V.** The USB-C input switch is an **AON7409** (−30 V VDS, ±25 V VGS). That leaves too little margin at 28 V, and the gate may see the full input voltage. Treat **20 V × 5 A** as the USB-C ceiling, and use the 30 V barrel jack for more power. An experimental 28 V patch used to be in this repo. It was never flashed or tested and has been removed: **if you downloaded `MDP_P906_v3.01_pd28v.hex`, don't flash it.**
 
 ## USB-PD charger compatibility patch (`patched/MDP_P906_v3.01_pdfix.hex`)
 
@@ -98,14 +98,18 @@ Smaller issues: the FUSB302 never retries a transmission (`Control3 = 0x06`). Th
 | `0x0801ECD0` | First request is 20 V instead of 5 V then 20 V, one voltage change instead of two |
 | `0x0801E384`, `0x0801E3DA` | PDO picker prefers a fixed PDO: PPS/AVS is only used when no fixed PDO matches the target voltage (stock chose PPS at 20 V whenever a charger offered PPS up to ≥ 20 V) |
 | `0x0801ED02`, `0x0801ED3C` | The 3 s PPS keep-alive re-request only runs when the contract really is PPS (stock re-sent a PPS request even after picking fixed 20 V, which switched the contract to PPS). Stock timed the keep-alive by adding 4 ms per main-loop tick, so with a slow main loop it could miss the charger's 15 s PPS timeout. That is a likely cause of random cut-outs on PPS chargers. |
-| `0x08019D7C` | Version string `3.01` → `3.01PD`, so patched firmware is recognisable on the info screen |
-| `0x0802D100–0x0802D2B3` | New code (436 bytes) in unused flash after the app |
+| `0x08019D7C` | Version string `3.01` → `3.01PD5` (`3.01PD` in the first build), so patched firmware is recognisable on the info screen |
+| `0x0802D100–0x0802D463` | New code (868 bytes in `3.01PD5`) in unused flash after the app |
 
 Not changed: Hard_Reset is still not detected; a Hard_Reset drops VBUS, so the unit reboots anyway.
 
 Flash it over SWD as in the recovery section. The `.hex` erases only app pages, and calibration at `0x0803D000` is untouched:
 `STM32_Programmer_CLI -c port=SWD mode=UR reset=HWrst -d patched/MDP_P906_v3.01_pdfix.hex -v`
 To undo it, flash the stock `MDP_P906_v3.01.hex`.
+
+### Contract on the "Input Current Limit" page
+
+`0x08019284` draws the page into a 128×32 framebuffer at `0x20004B7C` (4 bytes per column). Both ways out meet at `0x080193B8`, which now jumps to code after the PD patch. It draws one line in the only free space, x = 60–107 on the bottom row, so 8 characters at most. The page is only drawn when you open it or press a key, so reopen it to refresh the line. `tools/p906ui.py` runs the page in an emulator, checks that nothing else on it changes, and saves pictures.
 
 ## DFU `.ERR` on current Windows, and the `_dfu.hex` files
 

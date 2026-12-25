@@ -22,6 +22,11 @@ Patches (see notes in README):
        6 contract mV (u16)  8 contract mA (u16)  10 max fixed-PDO power, W (u16)
      The board cannot sense the barrel jack: PDO count 0 means "no PD source",
      which is the barrel jack or a USB-C source that does not speak PD.
+  7. Status LED (WS2812): output off = channel colour as before, CC = red,
+     CV/on = green, fault page = blinking red.
+  8. "Input Current Limit" page (1/6): the USB-PD contract under the MAX line,
+     e.g. "20V 100W"; "PD WAIT" while negotiating, "NO PD" without a PD source.
+     tools/p906ui.py renders the page and checks it.
 New code lives in unused flash at 0x0802D100 (app ends at 0x0802D0E8,
 calibration starts at 0x0803D000).
 """
@@ -50,6 +55,12 @@ GET_ID    = 0x08016410   # get_id(src, out[4])
 PARSE_END = 0x08016AB4   # parser epilogue, r0 = return value (1 = bad packet)
 PARSE_T9  = 0x08016A12   # parser: type 9 body
 T_PDINFO  = 0x0D
+OUT_STATE = 0x20000B72   # u16 output state: 0 off, 1 CC, 2 CV, 3 on (settling)
+LED_SET   = 0x080221B2   # WS2812 on PA9: set colour (RGB565), no-op if unchanged
+SPRINTF   = 0x080150C8   # sprintf(buf, fmt, ...)
+TEXT6     = 0x08010968   # draw text, 6x8 font (x, y, str); 128x32 screen
+LIM_END   = 0x080193B8   # "Input Current Limit" page: common exit, frame 0x70
+LED_CALL  = 0x08028BBA   # main loop: bl LED_SET with the channel colour
 
 # ---- tiny Thumb assembler ---------------------------------------------------
 R = {f'r{i}': i for i in range(13)}; R.update(sp=13, lr=14, pc=15)
@@ -67,7 +78,7 @@ class Asm:
 
     def size(s, op, a):
         if op == 'label': return 0
-        if op in ('bl', 'bw', 'dsb', 'isb', 'ubfx', 'ldrw_lit'): return 4
+        if op in ('bl', 'bw', 'dsb', 'isb', 'ubfx', 'udiv', 'ldrw_lit'): return 4
         return 2
 
     def build(s):
@@ -87,6 +98,8 @@ class Asm:
             if op == 'label': continue
             if op == 'nop': h(0xBF00)
             elif op == 'bx_lr': h(0x4770)
+            elif op == 'cpsid': h(0xB672)
+            elif op == 'cpsie': h(0xB662)
             elif op == 'push' or op == 'pop':
                 m = 0
                 for r in a:
@@ -103,6 +116,9 @@ class Asm:
             elif op == 'lsrs': h(0x0800 | a[2] << 6 | R[a[1]] << 3 | R[a[0]])
             elif op == 'orrs': h(0x4300 | R[a[1]] << 3 | R[a[0]])
             elif op == 'adds_r': h(0x1800 | R[a[2]] << 6 | R[a[1]] << 3 | R[a[0]])
+            elif op == 'muls': h(0x4340 | R[a[1]] << 3 | R[a[0]])
+            elif op == 'udiv':     # udiv rd, rn, rm
+                h(0xFBB0 | R[a[1]]); h(0xF0F0 | R[a[0]] << 8 | R[a[2]])
             elif op == 'mov':
                 d, m = R[a[0]], R[a[1]]; h(0x4600 | (d >> 3) << 7 | m << 3 | (d & 7))
             elif op in ('str', 'ldr', 'strb', 'ldrb', 'strh', 'ldrh'):
@@ -329,12 +345,74 @@ a.bw(PARSE_END)                     # r0 = 0: ok
 a.L('rx_bad')
 a.movs('r0', 1); a.bw(PARSE_END)
 
+# status LED: main loop passes the channel colour in r0, tail-calls the WS2812 setter
+a.L('led')
+a.ldr_lit('r1', RADIO)
+a.ldrb('r2', 'r1', 0x0C); a.subs('r2', 3); a.cmp('r2', 1); a.bc('hi', 'led_run')   # page 3/4: fault
+a.ldr_lit('r2', NOW_MS); a.ldr('r2', 'r2', 0); a.lsls('r2', 'r2', 22)              # ms bit 9
+a.bc('mi', 'led_red')
+a.movs('r0', 0); a.b('led_set')
+a.L('led_run')
+a.ldr_lit('r2', OUT_STATE); a.ldrh('r2', 'r2', 0)
+a.cmp('r2', 0); a.bc('eq', 'led_set')                                              # off: channel colour
+a.cmp('r2', 1); a.bc('eq', 'led_red')                                              # CC
+a.movs('r0', 0x04); a.lsls('r0', 'r0', 8); a.b('led_set')                          # CV / on: green
+a.L('led_red')
+a.movs('r0', 0x90); a.lsls('r0', 'r0', 8)
+a.L('led_set')
+a.push('r4', 'lr')
+a.cpsid()                           # the bit-banged frame has no margin for an interrupt
+a.bl(LED_SET)                       # no-op (a few cycles) unless the colour changed
+a.cpsie()
+a.pop('r4', 'pc')
+
 # resolve literal placeholders: Asm.lit isn't used inline; register literals used above
 for v in (NVIC + 0x84, NVIC + 0x04, 24000, ST, TXQ, NOW_MS, 999000, 0x1001912C, 0x000641F4,
-          RADIO, RADIO_TX, RADIO_BSY, CAPS):
+          RADIO, RADIO_TX, RADIO_BSY, CAPS, OUT_STATE):
     a.lit(v)
 code = a.build()
 L = a.labels
+
+# PD contract on the "Input Current Limit" page. Runs at the page's exit, inside
+# its stack frame (sp+0x14: scratch text buffer; r4-r6 are popped at the end).
+CAVE2 = CAVE + len(code) + 3 & ~3
+STRINGS = {'blank': ' ' * 8, 'fmt': '%dV %dW', 'wait': 'PD WAIT', 'none': 'NO PD'}
+sdata, S = b'', {}
+for k_, v_ in STRINGS.items():
+    S[k_] = CAVE2 + len(sdata); sdata += v_.encode() + b'\0'
+sdata += b'\0' * (-len(sdata) % 4)
+b = Asm(CAVE2 + len(sdata))
+b.L('pd_line')
+b.ldr_lit('r2', S['blank']); b.movs('r1', 24); b.movs('r0', 60); b.bl(TEXT6)   # the value ends at x = 56
+b.ldr_lit('r0', CAPS + 0xC4); b.ldrh('r0', 'r0', 0); b.ldr_lit('r1', S['none'])
+b.cmp('r0', 0); b.bc('eq', 'pd_fmt')                 # no source PDOs
+b.ldr_lit('r1', S['wait'])
+b.ldr_lit('r0', TXQ); b.ldrb('r0', 'r0', 0); b.cmp('r0', 0); b.bc('ne', 'pd_fmt')
+b.ldr_lit('r4', ST); b.ldrb('r0', 'r4', 1); b.cmp('r0', 0); b.bc('eq', 'pd_fmt')
+b.ldr('r2', 'r4', 4); b.ldr('r3', 'r4', 8)           # contract mV, mA
+b.muls('r3', 'r2')
+b.ldr_lit('r0', 500000); b.adds_r('r3', 'r3', 'r0')
+b.ldr_lit('r0', 1000000); b.udiv('r3', 'r3', 'r0')   # W, rounded
+b.ldr_lit('r0', 500); b.adds_r('r2', 'r2', 'r0')
+b.ldr_lit('r0', 1000); b.udiv('r2', 'r2', 'r0')      # V, rounded
+b.ldr_lit('r1', S['fmt'])
+b.L('pd_fmt')
+b.add_sp('r0', 0x14); b.bl(SPRINTF)
+b.add_sp('r2', 0x14); b.movs('r0', 108)              # right-aligned, page number is at x = 110
+b.mov('r3', 'r2')
+b.L('pd_len')
+b.ldrb('r1', 'r3', 0); b.cmp('r1', 0); b.bc('eq', 'pd_draw')
+b.subs('r0', 6); b.adds('r3', 1); b.b('pd_len')
+b.L('pd_draw')
+b.movs('r1', 24); b.bl(TEXT6)
+b.inc_sp(0x70)
+b.pop('r4', 'r5', 'r6', 'pc')
+for v in (S['blank'], S['none'], S['wait'], S['fmt'], CAPS + 0xC4, TXQ, ST, 500000, 1000000, 500, 1000):
+    b.lit(v)
+code2 = b.build()
+L.update(b.labels)
+CODE1_END = CAVE + len(code)
+code = code + b'\0' * (CAVE2 - CODE1_END) + sdata + code2
 
 # ---- patches to existing code --------------------------------------------------
 def thumb_bl(at, target, link=True): return enc_bl(target - (at + 4), link)
@@ -361,7 +439,9 @@ PATCHES = [
     (0x0801ED3C, '80b240f6b83188423edb28466084a26861680220fff767fb36e0',
      None, 'state 8: re-request every ~2 s only when the contract is PPS'),
     # version shown on the device info screen
-    (0x08019D7C, b'3.01\0\0\0\0'.hex(), b'3.01PD2\0'.hex(), 'version string "3.01" -> "3.01PD2"'),
+    (0x08019D7C, b'3.01\0\0\0\0'.hex(), b'3.01PD5\0'.hex(), 'version string "3.01" -> "3.01PD5"'),
+    (LED_CALL, thumb_bl(LED_CALL, LED_SET).hex(), thumb_bl(LED_CALL, L['led']).hex(), 'main loop LED update -> cave'),
+    (LIM_END, '1cb070bd', thumb_bl(LIM_END, L['pd_line'], link=False).hex(), 'Input Current Limit page exit -> cave'),
     # radio parser: `cmp r0,#9; bne end` -> cave, which handles both
     (0x08016A0E, '092850d1', thumb_bl(0x08016A0E, L['rx_type'], link=False).hex(),
      'radio parser: new request type 0x0D -> cave'),

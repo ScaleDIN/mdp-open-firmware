@@ -27,9 +27,19 @@ Key A switches the output on every page. The strip on the right edge shows what 
 | Presets | Select a slot | B recall, C save, E back |
 | Menu | Select an item | B select, E back |
 
-The menu sets the VALUE wheel direction and whether edits apply live. With **Apply edits: CONFIRM**, a changed voltage or current waits on screen until you press B (APPLY) or C (CANCEL).
+The menu sets the VALUE wheel direction, whether edits apply live, and the P906 LED colour while the output is off. With **Apply edits: CONFIRM**, a changed voltage or current waits on screen until you press B (APPLY) or C (CANCEL).
 
-Showing the USB-PD contract and adaptor power needs the patched P906 firmware `patched/MDP_P906_v3.01_pdinfo_dfu.hex`. Without it the rest of the firmware still works.
+Showing the USB-PD contract and adaptor power needs the patched P906 firmware `patched/MDP_P906_v3.01_pdpage_dfu.hex`. Without it the rest of the firmware still works.
+
+**The MDP-L1060 electronic load is not supported.** This firmware only speaks the P906 protocol, and the L1060 uses its own radio frames and modes (CC/CV/CR/CP). No L1060 was available to develop or test against. What is known about its protocol so far is in `notes/m01-hardware.md`.
+
+## Pairing
+
+- **Coming from stock firmware:** an existing pairing is taken over on the first start. The address comes from `RX_ADDR.TXT` on the M01's drive and the P906 ID from the stock settings page (layout known from V1.34 only). If several P906s are stored, the first one that answers is used. This import hasn't been tested on hardware yet; pairing with C has (2026-12-25).
+- **New pairing:** in the P906 menu start "Match RX Addr..", then on the M01 choose MENU > Pair, or hold **C** while switching on. (The bootloader takes the other two: A held at power-on is DFU mode, B is its hardware-info screen.)
+- **Address:** the P906 is given slot 1 of the stock `RX_ADDR.TXT` if there is one, so going back to stock keeps working. Otherwise the address and channel are derived from the M01's own chip ID.
+- **Earlier builds gave every P906 the same address.** If you paired with one, the old link keeps working; pair again to move off the shared address.
+- Only one P906 at a time is supported.
 
 ## Build and flash
 
@@ -41,4 +51,4 @@ Back up your M01 flash over SWD before flashing anything. SWD is on the micro-US
 STM32_Programmer_CLI -c port=SWD mode=NORMAL reset=SWrst -d build/m01fw.hex -v -rst
 ```
 
-`sim/render.sh` builds the simulator, runs its UI checks and writes screenshots to `sim/out/`.
+`sim/render.sh` builds the simulator, runs its UI checks and writes screenshots to `sim/out/`. `sim/test_stock.sh` tests the pairing import and address code.

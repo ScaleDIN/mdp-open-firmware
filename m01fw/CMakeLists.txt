@@ -16,6 +16,8 @@ add_executable(m01fw.elf
   src/radio.c
   src/mdp.c
   src/config.c
+  src/stock.c
+  src/spiflash.c
   src/gfx.c
   src/ui.c
   src/fonts.c
