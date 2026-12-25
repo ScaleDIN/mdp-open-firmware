@@ -20,7 +20,7 @@ Notes, backups and tools from recovering a Miniware **MDP-P906** (board `P906-DI
 
 Not included: the MDP PC software (`MDPUpperV1.2.zip`, 135 MB) and the STM32CubeProgrammer installer. Both are too large for GitHub and come from their vendors.
 
-The stock Miniware packages and this unit's flash dumps are **not included**. Download the stock `MDP_P906_v3.01.hex` from Miniware if you want to rebuild the patched images or go back to stock. The files in `patched/` are modified Miniware firmware and are not covered by any licence for this repo. Flash them at your own risk.
+The stock Miniware packages and this unit's flash dumps are **not included**. Download the stock `MDP_P906_v3.01.hex` from Miniware if you want to rebuild the patched images or go back to stock. The `patched/MDP_P906_*` files are modified Miniware firmware and are not covered by this repo's [licence](#licence). Flash them at your own risk.
 
 ## Open M01 firmware
 
@@ -144,3 +144,25 @@ The bootloader doesn't read the copied file. It parses the raw sector writes to 
 - **Over-temperature:** at ≥ 70 °C, or ≤ 0 °C (which includes a sensor fault and also a genuinely cold room), the output is switched off and an error is shown.
 - **Boot check (`0x080182F0`):** the fan starts at 100 % during hardware init. The tach input (PE2) must show at least 21 high and 21 low samples within 40,000 polls, otherwise `FAN ERROR` is shown until a key is pressed.
 
+## Licence
+
+The code and documentation in this repo are under the [MIT licence](LICENSE), except for the following:
+
+| Files | Licence |
+|---|---|
+| `patched/MDP_P906_*` | **None.** Modified Miniware firmware: Miniware holds the rights to the original. The MIT licence covers only the changes, made by `tools/pdfix.py`. |
+| `backup/` | **None.** Settings files written by Miniware's firmware. |
+| `m01fw/lib/cmsis/` | Apache 2.0, Arm Limited and STMicroelectronics ([text](m01fw/lib/cmsis/LICENSE-Apache-2.0.txt)) |
+| `m01fw/lib/fonts/`, and the font data made from it in `m01fw/src/fonts.c` | SIL Open Font License 1.1, The JetBrains Mono Project Authors ([text](m01fw/lib/fonts/OFL.txt)) |
+| `m01fw/lib/font8x8_basic.h` | Public domain |
+
+The compiled M01 firmware, `patched/M01_open_firmware*.hex`, contains the font data and parts of CMSIS, so their licences apply to those parts.
+
+This is not a Miniware project, and Miniware doesn't support it.
+
+## Thanks
+
+- [OpenMDP-RE](https://github.com/Nikolas-S/OpenMDP-RE) by Nikolas Saf, for the M01's schematic and pin functions
+- [mdp_commander](https://github.com/leommxj/mdp_commander) by leommxj, for the radio protocol
+
+The code here was written separately and contains none of theirs.
