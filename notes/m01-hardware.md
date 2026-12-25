@@ -45,7 +45,7 @@ Flashing over SWD needs `mode=NORMAL reset=SWrst`; erasing in `mode=HOTPLUG` fai
 | Encoder "value" | A PC0, B PC1 |
 | LED | blue PB6, red PB8 (active low, TIM4 PWM) |
 | Buzzer | PB9 (active high, TIM4 CH4) |
-| USB | PA11/PA12, presence PA10. Stock = CDC + MSC composite, VID 0416 PID DC01 |
+| USB | PA11/PA12. PA10 feeds the 1.5k pull-up on D+ (R10): drive it high to appear at the PC. The bootloader leaves it high. Stock = CDC + MSC composite, VID 0416 PID DC01 |
 | Misc | PD11 peripheral power enable (v1.21 only; no effect on v1.3); TP_PC10, TP_PC11 test points; PB2 tied to GND |
 
 The encoders (Kailh EN8080) have an odd waveform: A and B change together on one edge and are skewed on the other, and they bounce. A standard quadrature decoder won't do; see OpenMDP-RE. Measured on this unit (2026-11-09):
@@ -77,6 +77,7 @@ Verified with our firmware (2026-11-09):
 - Our firmware imports this pairing when it has none of its own: `AddrN`/`FreqN` from `RX_ADDR.TXT` on the W25Q64 (read-only FAT reader in `m01fw/src/stock.c`) plus the ID above. Tested on synthetic FAT images only.
 - Our firmware saves `{magic 'M0LC', addr[5], ch, id[4]}` at 0x08040000.
 - Input source info (patched P906 only, version 3.01PD2, `tools/pdfix.py`): type 0x0D with `id[4]`. The 12-byte reply is version 1, PD state, tx queue state, contract type (1 fixed, 2 PPS), request sent, PDO count, contract mV, mA, adaptor max fixed-PDO W (u16 LE). PDO count 0 means no PD source: barrel jack or non-PD USB-C, which the board can't tell apart.
+- PC control watch (patched P906 only, version 3.01PD6): type 0x0E with `id[4]`, seconds (1 to 60, 0 = end). Reply: version 1, seconds. See README.
 - Status poll = type 7 with `id[4], slot 0, blink 1`. The reply is 0x1C bytes: err, lock, temp BCD (35.5 °C), state, input V BCD (20.056 V), input I BCD (0.110 A), 4 raw ADC V/I pairs, set V BCD, set I BCD.
 
 ## MDP-L1060 electronic load (not supported)

@@ -19,6 +19,7 @@ void SysTick_Handler(void) WEAK;
 void EXTI0_IRQHandler(void) WEAK;
 void EXTI1_IRQHandler(void) WEAK;
 void EXTI15_10_IRQHandler(void) WEAK;
+void USB_LP_CAN1_RX0_IRQHandler(void) WEAK;
 void Reset_Handler(void);
 
 /* 16 core vectors + 60 device IRQs (high-density F103 layout); device IRQs
@@ -33,6 +34,7 @@ void (*const vector_table[16 + 60])(void) = {
     [16 ... 75] = Default_Handler,
     [16 + EXTI0_IRQn] = EXTI0_IRQHandler,
     [16 + EXTI1_IRQn] = EXTI1_IRQHandler,
+    [16 + USB_LP_CAN1_RX0_IRQn] = USB_LP_CAN1_RX0_IRQHandler,
     [16 + EXTI15_10_IRQn] = EXTI15_10_IRQHandler,
 };
 

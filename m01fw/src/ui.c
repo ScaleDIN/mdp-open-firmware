@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "ui.h"
+#include "remote.h"
 #include "gfx.h"
 #include "fonts.h"
 
@@ -93,6 +94,9 @@ static const char *const WIN_NAME[] = { "12s", "24s", "48s", "2m", "4m", "10m" }
 static int preset_sel, menu_sel;
 static bool settings_dirty;
 
+static bool pc_ctrl;              /* a PC is in control over USB */
+static ui_local_t local_act;
+
 static void beep(uint32_t ms) { if (!set.muted) ui_hal_beep(ms); }
 bool ui_sound_on(void) { return !set.muted; }
 
@@ -132,6 +136,23 @@ void ui_init(const ui_settings_t *s, const uint8_t id[4])
 }
 
 void ui_redraw(void) { full = true; }
+
+void ui_remote(bool pc)
+{
+    if (pc && !pc_ctrl) {             /* unsent edits must not overwrite what the PC sets */
+        edit_v = edit_i = pend_v = pend_i = false;
+        want_out = -1;
+        local_act = UL_NONE;
+    }
+    pc_ctrl = pc;
+}
+
+ui_local_t ui_local(void)
+{
+    ui_local_t a = local_act;
+    local_act = UL_NONE;
+    return a;
+}
 void ui_toast(const char *s, uint16_t c, uint32_t now, uint32_t ms) { show_toast(s, c, now, ms); }
 void ui_set_id(const uint8_t id[4]) { memcpy(dev_id, id, 4); }
 void ui_link(bool l) { linked = l; }
@@ -191,6 +212,7 @@ static const int32_t STEP[10] = { 10000, 1000, 100, 10, 1, 10000, 1000, 100, 10,
 static void edit(int d, uint32_t now)
 {
     if (want_mV < 0) return;
+    if (pc_ctrl && local_act == UL_NONE) local_act = UL_EDIT;
     if (cursor < 5) {
         want_mV += d * STEP[cursor];
         if (want_mV < 0) want_mV = 0;
@@ -213,7 +235,8 @@ void ui_input(uint8_t keys, int dmenu, int dvalue, uint32_t now)
 {
     if (keys && set.key_click) beep(8);
     if (keys & 1) {                                   /* A: output, everywhere */
-        if (have_st && want_out < 0) { want_out = st.state ? 0 : 1; out_cmd_ms = 0; out_tries = 0; }
+        if (pc_ctrl) local_act = UL_OUTPUT;           /* always means "off" then */
+        else if (have_st && want_out < 0) { want_out = st.state ? 0 : 1; out_cmd_ms = 0; out_tries = 0; }
     }
     switch (scr) {
     case SCR_MAIN:
@@ -240,6 +263,7 @@ void ui_input(uint8_t keys, int dmenu, int dvalue, uint32_t now)
         if (d) { preset_sel = (preset_sel + d % UI_PRESETS + UI_PRESETS) % UI_PRESETS; }
         ui_preset_t *p = &set.preset[preset_sel];
         if ((keys & 2) && p->mV != 0xFFFF) {          /* recall */
+            if (pc_ctrl && local_act == UL_NONE) local_act = UL_EDIT;
             want_mV = p->mV; want_mA = p->mA; edit_v = edit_i = true; v_tries = i_tries = 0; last_edit_ms = now - 1000;
             char b[40];
             snprintf(b, sizeof b, "PRESET %d RECALLED", preset_sel + 1);
@@ -359,10 +383,11 @@ static void draw_bar(const char *title)
 {
     char b[44];
     if (full) gfx_fill(0, 0, GFX_W, BAR_H, C_PANEL);
+    if (pc_ctrl) title = "REMOTE";
     snprintf(b, sizeof b, "%s%s", linked ? "\x01" : "\x02", title);
     if (changed(F_LINK, b)) {
         gfx_fill(4, 6, 8, 8, linked ? C_OK : C_BAD);
-        gfx_field(&font_sml, 16, 2, 7, linked ? title : "NO LINK", linked ? C_TEXT : C_BAD, C_PANEL);
+        gfx_field(&font_sml, 16, 2, 7, linked ? title : "NO LINK", !linked ? C_BAD : pc_ctrl ? C_AMP : C_TEXT, C_PANEL);
     }
     if (have_st) {
         /* P906 input (barrel or USB-C): "IN 19.85V 0.42A 8.3W" */
@@ -613,9 +638,10 @@ static void draw_menu(uint32_t now)
         last_sel = menu_sel;
         last = set;
     }
-    (void)b;
     draw_legend("SEL", "ITEM", "SEL", "ITEM", "", "", C_DIM);
     draw_toast(now);
+    snprintf(b, sizeof b, "%s", now >= toast_until ? "Firmware " FW_VERSION : "");
+    if (changed(F_SRC, b) && b[0]) gfx_field(&font_sml, 14, 190, 32, b, C_DIM, C_BG);
     static const char *const lab[5] = { "OUTPUT", "SELECT", "", "", "BACK" };
     draw_keys(lab);
 }

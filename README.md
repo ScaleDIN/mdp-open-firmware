@@ -9,13 +9,14 @@ Notes, backups and tools from recovering a Miniware **MDP-P906** (board `P906-DI
 | `backup/` | Files from the P906's `P906_APP` drive before it was formatted (`*.CFG`/`*.PRM` calibration/config, `Q_SET.TXT`, `RX_ADDR.TXT`) |
 | `patched/M01_open_firmware.hex` | Compiled open M01 firmware from `m01fw/`. Flash over SWD, or copy `M01_open_firmware_dfu.hex` to the DFU drive (hold A while plugging in USB). DFU confirmed working. |
 | `patched/MDP_P906_v3.01_pdinfo.hex` | Earlier P906 patch (`3.01PD2`), built by `tools/pdfix.py`: USB-PD charger compatibility plus reporting the PD contract to the M01. |
-| `patched/MDP_P906_v3.01_pdpage.hex` | Latest P906 patch (`3.01PD5`): everything in `pdinfo`, plus a status LED (output off = channel colour, CC = red, CV = green, fault = blinking red; the fault blink is untested) and the USB-PD contract on the "Input Current Limit" page (1/6), under `MAX`: for example `20V 100W`, `PD WAIT` while negotiating, or `NO PD` for the barrel jack or a non-PD charger. Use the `_dfu.hex` variant for DFU. Tested on one unit, with a USB-C PD charger and the barrel jack. |
+| `patched/MDP_P906_v3.01_watch.hex` | Latest P906 patch (`3.01PD7`): everything in `pdpage`, plus the PC control watch: while a PC controls the P906 [through the M01](m01fw/docs/usb-remote.md), the P906 switches its output off if the M01 goes quiet for 5 seconds. It also makes "output off" by radio work on every page. Any other use is unchanged. Use the `_dfu.hex` variant for DFU. Tested on one unit, with no program stored on the "Program Output" page; the case with a stored program was tested in an emulator only. |
+| `patched/MDP_P906_v3.01_pdpage.hex` | Earlier P906 patch (`3.01PD5`): everything in `pdinfo`, plus a status LED (output off = channel colour, CC = red, CV = green, fault = blinking red; the fault blink is untested) and the USB-PD contract on the "Input Current Limit" page (1/6), under `MAX`: for example `20V 100W`, `PD WAIT` while negotiating, or `NO PD` for the barrel jack or a non-PD charger. Use the `_dfu.hex` variant for DFU. Tested on one unit, with a USB-C PD charger and the barrel jack. |
 | `patched/MDP_P906_v3.01_pdfix.hex` | Earlier build with the USB-PD compatibility changes only. |
 | `patched/*_dfu.hex` | The same images re-laid out for the DFU drive by `tools/dfuhex.py`. **Use these for DFU on current Windows.** DFU-only: other tools may reject the repeated filler records. |
 | `tools/` | Python analysis scripts (capstone-based disassembly, dump analysis, hex patch + verify) |
 | `notes/claude-memory/` | Condensed findings kept as project memory |
 | `photos/` | Board photos (P906 MCU area, USB-C input area, P906 DC/DC board, M01 mainboard V1.3) |
-| `m01fw/` | Open replacement firmware for the M01 (work in progress). Hardware map and findings are in `notes/m01-hardware.md`. |
+| `m01fw/` | Open replacement firmware for the M01 (work in progress), with [remote control over USB](m01fw/docs/usb-remote.md). Hardware map and findings are in `notes/m01-hardware.md`. |
 
 Not included: the MDP PC software (`MDPUpperV1.2.zip`, 135 MB) and the STM32CubeProgrammer installer. Both are too large for GitHub and come from their vendors.
 
@@ -98,8 +99,8 @@ Smaller issues: the FUSB302 never retries a transmission (`Control3 = 0x06`). Th
 | `0x0801ECD0` | First request is 20 V instead of 5 V then 20 V, one voltage change instead of two |
 | `0x0801E384`, `0x0801E3DA` | PDO picker prefers a fixed PDO: PPS/AVS is only used when no fixed PDO matches the target voltage (stock chose PPS at 20 V whenever a charger offered PPS up to ≥ 20 V) |
 | `0x0801ED02`, `0x0801ED3C` | The 3 s PPS keep-alive re-request only runs when the contract really is PPS (stock re-sent a PPS request even after picking fixed 20 V, which switched the contract to PPS). Stock timed the keep-alive by adding 4 ms per main-loop tick, so with a slow main loop it could miss the charger's 15 s PPS timeout. That is a likely cause of random cut-outs on PPS chargers. |
-| `0x08019D7C` | Version string `3.01` → `3.01PD5` (`3.01PD` in the first build), so patched firmware is recognisable on the info screen |
-| `0x0802D100–0x0802D463` | New code (868 bytes in `3.01PD5`) in unused flash after the app |
+| `0x08019D7C` | Version string `3.01` → `3.01PD7` (`3.01PD` in the first build), so patched firmware is recognisable on the info screen |
+| `0x0802D100–0x0802D587` | New code (1160 bytes in `3.01PD7`) in unused flash after the app |
 
 Not changed: Hard_Reset is still not detected; a Hard_Reset drops VBUS, so the unit reboots anyway.
 
@@ -110,6 +111,14 @@ To undo it, flash the stock `MDP_P906_v3.01.hex`.
 ### Contract on the "Input Current Limit" page
 
 `0x08019284` draws the page into a 128×32 framebuffer at `0x20004B7C` (4 bytes per column). Both ways out meet at `0x080193B8`, which now jumps to code after the PD patch. It draws one line in the only free space, x = 60–107 on the bottom row, so 8 characters at most. The page is only drawn when you open it or press a key, so reopen it to refresh the line. `tools/p906ui.py` runs the page in an emulator, checks that nothing else on it changes, and saves pictures.
+
+### PC control watch
+
+The open M01 firmware sends radio request `0x0E` (`id[4]`, seconds) about once a second while a PC is in control. The parser stores the time and the limit in unused RAM at `0x2000BF00`, and answers with `version, seconds`. The main loop's call at `0x08028B98` now goes through a check first: if the limit has passed, it ends the watch, stops a running sequence (`0x0801D82E`) and calls the firmware's own "set output" function with 0 (`0x0800A8D0`). 0 seconds ends the watch. If the request never came, the check does nothing. It runs in the main loop, so a screen that holds up the main loop, such as calibration, also delays it.
+
+**Output on/off by radio:** the stock firmware runs its output-key handler (`0x08011694`) for this. On the "Program Output" page (5/6), that key starts the sequence, so "off" from any M01 is ignored there, or starts the sequence. From `3.01PD7`, "off" always calls "set output" and stops a running sequence. "On" does the same while a PC is in control, and is otherwise unchanged.
+
+`tools/p906watch.py` runs the real parser, main-loop step and output code in an emulator. It also checks that memory and pins are exactly as without the patch when there was never a request.
 
 ## DFU `.ERR` on current Windows, and the `_dfu.hex` files
 

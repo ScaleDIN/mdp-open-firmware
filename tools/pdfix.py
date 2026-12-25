@@ -27,6 +27,17 @@ Patches (see notes in README):
   8. "Input Current Limit" page (1/6): the USB-PD contract under the MAX line,
      e.g. "20V 100W"; "PD WAIT" while negotiating, "NO PD" without a PD source.
      tools/p906ui.py renders the page and checks it.
+  9. PC control watch: new radio request 0x0E (id[4], seconds). While a PC
+     controls the P906 through the open M01 firmware, the M01 sends it about
+     once a second. If none comes for that many seconds, the output is switched
+     off and a running sequence stopped. 0 seconds ends the watch. Without this
+     request nothing is ever watched: standalone use, a stock M01 and use of the
+     M01 by hand are unchanged. Reply: version(1), seconds.
+     tools/p906watch.py tests it.
+  10. Output on/off by radio no longer goes through the key handler, which on the
+     stored-sequence page starts the sequence instead, or does nothing. "Off"
+     always switches off and stops a running sequence. "On" is only changed
+     while a PC is in control (9).
 New code lives in unused flash at 0x0802D100 (app ends at 0x0802D0E8,
 calibration starts at 0x0803D000).
 """
@@ -60,6 +71,17 @@ LED_SET   = 0x080221B2   # WS2812 on PA9: set colour (RGB565), no-op if unchange
 SPRINTF   = 0x080150C8   # sprintf(buf, fmt, ...)
 TEXT6     = 0x08010968   # draw text, 6x8 font (x, y, str); 128x32 screen
 LIM_END   = 0x080193B8   # "Input Current Limit" page: common exit, frame 0x70
+T_WATCH   = 0x0E
+WATCH     = 0x2000BF00   # our RAM, above the stack: +0 magic if watching, +4 ms of last request, +8 limit in ms
+W_MAGIC   = 0x57415443
+SET_OUT   = 0x0800A8D0   # set output(on), on any page
+SEQ_RUN   = 0x20005380   # 1 = a stored sequence is running
+SEQ_STOP  = 0x0801D82E   # stop it (1 = update its icon), output off
+OUT_FLAG  = 0x20000F9B   # output on/off; a radio request leaves the wanted value here
+KEY_OUT   = 0x08011694   # output key: toggles the flag
+RADIO_OUT = 0x08012E9E   # main loop, radio request 3 (output)
+LOOP_STEP = 0x08012F30   # called on every pass of the main loop ...
+LOOP_CALL = 0x08028B98   # ... from here
 LED_CALL  = 0x08028BBA   # main loop: bl LED_SET with the channel colour
 
 # ---- tiny Thumb assembler ---------------------------------------------------
@@ -116,6 +138,7 @@ class Asm:
             elif op == 'lsrs': h(0x0800 | a[2] << 6 | R[a[1]] << 3 | R[a[0]])
             elif op == 'orrs': h(0x4300 | R[a[1]] << 3 | R[a[0]])
             elif op == 'adds_r': h(0x1800 | R[a[2]] << 6 | R[a[1]] << 3 | R[a[0]])
+            elif op == 'subs_r': h(0x1A00 | R[a[2]] << 6 | R[a[1]] << 3 | R[a[0]])
             elif op == 'muls': h(0x4340 | R[a[1]] << 3 | R[a[0]])
             elif op == 'udiv':     # udiv rd, rn, rm
                 h(0xFBB0 | R[a[1]]); h(0xF0F0 | R[a[0]] << 8 | R[a[2]])
@@ -310,6 +333,8 @@ a.cmp('r0', 9); a.bc('ne', 'rx_t')
 a.bw(PARSE_T9)
 a.L('rx_t')
 a.cmp('r0', T_PDINFO); a.bc('eq', 'rx_pd')
+a.cmp('r0', T_WATCH); a.bc('ne', 'rx_other'); a.b('rx_watch')
+a.L('rx_other')
 a.bw(PARSE_END)                     # unknown type: same as stock (r0 = type)
 a.L('rx_pd')
 a.ldrb('r1', 'r4', 1); a.cmp('r1', 4); a.bc('ne', 'rx_bad')
@@ -345,6 +370,70 @@ a.bw(PARSE_END)                     # r0 = 0: ok
 a.L('rx_bad')
 a.movs('r0', 1); a.bw(PARSE_END)
 
+# PC control watch, radio side: same registers as rx_pd
+a.L('rx_watch')
+a.ldrb('r1', 'r4', 1); a.cmp('r1', 5); a.bc('ne', 'rx_bad')
+a.adds('r1', 2); a.mov('r0', 'r4'); a.bl(XOR8)
+a.ldrb('r1', 'r4', 7); a.cmp('r0', 'r1'); a.bc('ne', 'rx_bad')
+a.ldr_lit('r5', RADIO)
+a.ldr('r0', 'r5', 0x44); a.add_sp('r1', 0x14); a.bl(GET_ID)
+a.add_sp('r1', 0x14)
+for i in range(4):
+    a.ldrb('r2', 'r1', i); a.ldrb('r3', 'r4', 2 + i); a.cmp('r2', 'r3'); a.bc('ne', 'rx_bad')
+a.ldrb('r0', 'r4', 6); a.cmp('r0', 60); a.bc('hi', 'rx_bad')
+a.ldr_lit('r6', WATCH)
+a.movs('r3', 0); a.cmp('r0', 0); a.bc('eq', 'rx_w_set')
+a.ldr_lit('r2', 1000); a.muls('r2', 'r0'); a.str('r2', 'r6', 8)
+a.ldr_lit('r2', NOW_MS); a.ldr('r2', 'r2', 0); a.str('r2', 'r6', 4)
+a.ldr_lit('r3', W_MAGIC)
+a.L('rx_w_set')
+a.str('r3', 'r6', 0)                # last, so the main loop never sees half of it
+a.ldr_lit('r6', RADIO_TX)
+a.mov('r0', 'r6'); a.movs('r1', 32); a.movs('r2', 0); a.bl(MEMSET)
+a.movs('r0', T_WATCH); a.strb('r0', 'r6', 0); a.strb('r0', 'r5', 0)
+a.movs('r0', 2); a.strb('r0', 'r6', 1)
+a.movs('r0', 1); a.strb('r0', 'r6', 2)               # version
+a.ldrb('r0', 'r4', 6); a.strb('r0', 'r6', 3)
+a.mov('r0', 'r6'); a.movs('r1', 4); a.bl(XOR8)
+a.strb('r0', 'r6', 4)
+a.movs('r0', 1); a.strb('r0', 'r5', 1)               # send flag
+a.ldr_lit('r1', RADIO_BSY); a.movs('r0', 0); a.strb('r0', 'r1', 0)
+a.bw(PARSE_END)                     # r0 = 0: ok
+
+# PC control watch, main loop side
+a.L('watch')
+a.push('r4', 'lr')
+a.ldr_lit('r4', WATCH)
+a.ldr('r0', 'r4', 0); a.ldr_lit('r1', W_MAGIC); a.cmp('r0', 'r1'); a.bc('ne', 'w_done')
+a.ldr('r1', 'r4', 4)                # before the clock: a request in between only makes it later
+a.ldr_lit('r2', NOW_MS); a.ldr('r2', 'r2', 0)
+a.subs_r('r2', 'r2', 'r1'); a.bc('hs', 'w_cmp')
+a.ldr_lit('r1', 1000000); a.adds_r('r2', 'r2', 'r1')  # the clock starts again at 1,000,000
+a.L('w_cmp')
+a.ldr('r1', 'r4', 8); a.cmp('r2', 'r1'); a.bc('ls', 'w_done')
+a.movs('r0', 0); a.str('r0', 'r4', 0)                 # watch over: once is enough
+a.ldr_lit('r0', SEQ_RUN); a.ldrb('r0', 'r0', 0); a.cmp('r0', 0); a.bc('eq', 'w_off')
+a.movs('r0', 1); a.bl(SEQ_STOP)
+a.L('w_off')
+a.movs('r0', 0); a.bl(SET_OUT)
+a.L('w_done')
+a.bl(LOOP_STEP)
+a.pop('r4', 'pc')
+
+# output on/off by radio
+a.L('radio_out')
+a.ldr_lit('r0', OUT_FLAG); a.ldrb('r1', 'r0', 0); a.cmp('r1', 0); a.bc('eq', 'ro_direct')
+a.ldr_lit('r2', WATCH); a.ldr('r2', 'r2', 0); a.ldr_lit('r3', W_MAGIC); a.cmp('r2', 'r3'); a.bc('eq', 'ro_direct')
+a.movs('r1', 0); a.strb('r1', 'r0', 0); a.bw(KEY_OUT)  # "on" by hand from an M01: as stock
+a.L('ro_direct')
+a.push('r4', 'lr')
+a.mov('r4', 'r1')
+a.ldr_lit('r0', SEQ_RUN); a.ldrb('r0', 'r0', 0); a.cmp('r0', 0); a.bc('eq', 'ro_set')
+a.movs('r0', 1); a.bl(SEQ_STOP)
+a.L('ro_set')
+a.mov('r0', 'r4'); a.bl(SET_OUT)
+a.pop('r4', 'pc')
+
 # status LED: main loop passes the channel colour in r0, tail-calls the WS2812 setter
 a.L('led')
 a.ldr_lit('r1', RADIO)
@@ -368,7 +457,7 @@ a.pop('r4', 'pc')
 
 # resolve literal placeholders: Asm.lit isn't used inline; register literals used above
 for v in (NVIC + 0x84, NVIC + 0x04, 24000, ST, TXQ, NOW_MS, 999000, 0x1001912C, 0x000641F4,
-          RADIO, RADIO_TX, RADIO_BSY, CAPS, OUT_STATE):
+          RADIO, RADIO_TX, RADIO_BSY, CAPS, OUT_STATE, WATCH, W_MAGIC, SEQ_RUN, 1000, 1000000, OUT_FLAG):
     a.lit(v)
 code = a.build()
 L = a.labels
@@ -439,12 +528,14 @@ PATCHES = [
     (0x0801ED3C, '80b240f6b83188423edb28466084a26861680220fff767fb36e0',
      None, 'state 8: re-request every ~2 s only when the contract is PPS'),
     # version shown on the device info screen
-    (0x08019D7C, b'3.01\0\0\0\0'.hex(), b'3.01PD5\0'.hex(), 'version string "3.01" -> "3.01PD5"'),
+    (0x08019D7C, b'3.01\0\0\0\0'.hex(), b'3.01PD7\0'.hex(), 'version string "3.01" -> "3.01PD7"'),
     (LED_CALL, thumb_bl(LED_CALL, LED_SET).hex(), thumb_bl(LED_CALL, L['led']).hex(), 'main loop LED update -> cave'),
+    (RADIO_OUT, '4a480178', thumb_bl(RADIO_OUT, L['radio_out'], link=False).hex(), 'output on/off by radio -> cave'),
+    (LOOP_CALL, thumb_bl(LOOP_CALL, LOOP_STEP).hex(), thumb_bl(LOOP_CALL, L['watch']).hex(), 'main loop: PC control watch'),
     (LIM_END, '1cb070bd', thumb_bl(LIM_END, L['pd_line'], link=False).hex(), 'Input Current Limit page exit -> cave'),
     # radio parser: `cmp r0,#9; bne end` -> cave, which handles both
     (0x08016A0E, '092850d1', thumb_bl(0x08016A0E, L['rx_type'], link=False).hex(),
-     'radio parser: new request type 0x0D -> cave'),
+     'radio parser: new request types 0x0D, 0x0E -> cave'),
 ]
 
 # state 8 (PPS keep-alive) rewritten in place, same 26 bytes:

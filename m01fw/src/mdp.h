@@ -46,6 +46,12 @@ typedef struct {
 void mdp_req_pd(uint8_t out[32], const uint8_t id[4]);
 bool mdp_parse_pd(const uint8_t f[32], mdp_pd_t *p);
 
+/* type 0x0E: while a PC is in control, the P906 switches its output off if this
+ * doesn't come again within `seconds`; 0 ends the watch. Only P906 firmware
+ * 3.01PD6 or later answers it. */
+void mdp_req_watch(uint8_t out[32], const uint8_t id[4], uint8_t seconds);
+bool mdp_parse_watch(const uint8_t f[32], uint8_t seconds);
+
 /* one request/response exchange: tx, then listen for a reply of `type` */
 typedef enum { XCH_OK, XCH_NOACK, XCH_NOREPLY, XCH_BADREPLY } xch_t;
 xch_t mdp_exchange(const uint8_t req[32], uint8_t type, uint8_t resp[32], uint32_t timeout_ms);

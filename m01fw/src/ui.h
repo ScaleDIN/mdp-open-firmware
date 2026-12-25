@@ -28,6 +28,11 @@ uint16_t ui_led_color(void);  /* selected P906 LED colour, RGB565 */
 typedef enum { UC_NONE, UC_SET_V, UC_SET_I, UC_OUT_ON, UC_OUT_OFF, UC_PAIR } ui_cmd_kind_t;
 typedef struct { ui_cmd_kind_t kind; uint32_t value; } ui_cmd_t;
 
+/* what someone did at the M01 while a PC was in control */
+typedef enum { UL_NONE, UL_EDIT, UL_OUTPUT } ui_local_t;
+void ui_remote(bool pc);      /* a PC is in control: shown in the title; key A then only switches off */
+ui_local_t ui_local(void);    /* once per action; UL_OUTPUT is left to the caller to carry out */
+
 void ui_defaults(ui_settings_t *s);
 void ui_init(const ui_settings_t *s, const uint8_t id[4]);
 void ui_link(bool linked);

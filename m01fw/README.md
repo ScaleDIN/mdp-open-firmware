@@ -29,7 +29,7 @@ Key A switches the output on every page. The strip on the right edge shows what 
 
 The menu sets the VALUE wheel direction, whether edits apply live, and the P906 LED colour while the output is off. With **Apply edits: CONFIRM**, a changed voltage or current waits on screen until you press B (APPLY) or C (CANCEL).
 
-Showing the USB-PD contract and adaptor power needs the patched P906 firmware `patched/MDP_P906_v3.01_pdpage_dfu.hex`. Without it the rest of the firmware still works.
+Showing the USB-PD contract and adaptor power needs the patched P906 firmware `patched/MDP_P906_v3.01_pdpage_dfu.hex` or later. Without it the rest of the firmware still works.
 
 **The MDP-L1060 electronic load is not supported.** This firmware only speaks the P906 protocol, and the L1060 uses its own radio frames and modes (CC/CV/CR/CP). No L1060 was available to develop or test against. What is known about its protocol so far is in `notes/m01-hardware.md`.
 
@@ -41,6 +41,10 @@ Showing the USB-PD contract and adaptor power needs the patched P906 firmware `p
 - **Earlier builds gave every P906 the same address.** If you paired with one, the old link keeps working; pair again to move off the shared address.
 - Only one P906 at a time is supported.
 
+## USB remote control
+
+From firmware 1.2.0, the micro-USB socket is a serial port, so a PC can read and control the P906 with simple text commands. If the PC stops responding, the output is switched off. If the USB cable is pulled, the M01 loses its power, and the P906 switches off by itself after 5 seconds; that needs P906 firmware `3.01PD6`. Commands, safety rules and a Python example are in [`docs/usb-remote.md`](docs/usb-remote.md).
+
 ## Build and flash
 
 Needs the Arm GNU Toolchain, CMake and Ninja. The compiled image is also at `patched/M01_open_firmware.hex` in this repo.
@@ -51,4 +55,4 @@ Back up your M01 flash over SWD before flashing anything. SWD is on the micro-US
 STM32_Programmer_CLI -c port=SWD mode=NORMAL reset=SWrst -d build/m01fw.hex -v -rst
 ```
 
-`sim/render.sh` builds the simulator, runs its UI checks and writes screenshots to `sim/out/`. `sim/test_stock.sh` tests the pairing import and address code.
+`sim/render.sh` builds the simulator, runs its UI checks and writes screenshots to `sim/out/`. `sim/test_stock.sh` tests the pairing import and address code, and `sim/test_remote.sh` the USB remote control.

@@ -138,6 +138,17 @@ bool mdp_parse_pd(const uint8_t f[32], mdp_pd_t *o)
     return true;
 }
 
+void mdp_req_watch(uint8_t out[32], const uint8_t id[4], uint8_t seconds)
+{
+    uint8_t p[5] = { id[0], id[1], id[2], id[3], seconds };
+    mdp_frame(out, 0x0E, p, sizeof p);
+}
+
+bool mdp_parse_watch(const uint8_t f[32], uint8_t seconds)
+{
+    return f[0] == 0x0E && f[1] == 2 && mdp_valid(f) && f[2] == 1 && f[3] == seconds;
+}
+
 bool mdp_parse7(const uint8_t f[32], mdp_status_t *s)
 {
     if (f[0] != 7 || !mdp_valid(f) || (f[1] != 0x16 && f[1] != 0x1C)) return false;

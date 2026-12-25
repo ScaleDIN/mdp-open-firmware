@@ -20,3 +20,7 @@ typedef struct {
 /* returns true if the link part is valid; fills ui defaults if that part isn't */
 bool config_load(link_cfg_t *c);
 bool config_save(const link_cfg_t *c);
+
+/* whether a PC was in control, kept through a power loss (see remote.h) */
+bool session_was_open(void);
+void session_mark(bool open);

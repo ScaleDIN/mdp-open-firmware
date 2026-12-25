@@ -18,6 +18,8 @@ add_executable(m01fw.elf
   src/config.c
   src/stock.c
   src/spiflash.c
+  src/usb.c
+  src/remote.c
   src/gfx.c
   src/ui.c
   src/fonts.c

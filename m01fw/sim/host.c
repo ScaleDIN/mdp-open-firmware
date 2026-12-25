@@ -230,5 +230,28 @@ int main(void)
         printf("output test obey=%d: sends=%d\n", obey, out_sends);
         if (out_sends != (obey ? 1 : 5)) { printf("FAIL: output\n"); return 1; }
     }
+
+    /* a PC in control: shown in the title, unsent edits dropped, the M01's own controls reported */
+    {
+        ui_cmd_t c;
+        now += 5000; st.state = 2; st.set_mV = 5000; st.set_mA = 500;
+        ui_status(&st, true, 5000, 200, now);
+        ui_input(0, 0, 1, now);                                /* pending edit (confirm mode) */
+        ui_remote(true); ui_redraw();
+        for (int i = 0; i < 20; i++) { now += 100; if (ui_next_cmd(&c, now)) { printf("FAIL: edit sent under PC control\n"); return 1; } ui_status(&st, true, 5000, 200, now); }
+        ui_toast("PC IN CONTROL", RGB(90, 200, 255), now, 4000);
+        ui_draw(now); shot("9_pc_control");
+        ui_input(4, 0, 0, now);                                /* looking at the graph is not taking over */
+        ui_input(4, 0, 0, now); ui_input(0, 1, 0, now);
+        if (ui_local() != UL_NONE) { printf("FAIL: browsing reported\n"); return 1; }
+        ui_input(0, 0, 1, now);
+        if (ui_local() != UL_EDIT || ui_local() != UL_NONE) { printf("FAIL: edit not reported\n"); return 1; }
+        ui_input(0, 0, 1, now); ui_input(1, 0, 0, now);
+        if (ui_local() != UL_OUTPUT) { printf("FAIL: output key not reported\n"); return 1; }
+        ui_remote(false); ui_input(4, 0, 0, now);              /* cancel the edit */
+        now += 6000; ui_status(&st, true, 5000, 200, now);
+        ui_input(16, 0, 0, now); ui_draw(now); shot("7d_menu_version");
+        printf("PC control test ok\n");
+    }
     return 0;
 }

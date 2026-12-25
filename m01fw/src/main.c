@@ -10,6 +10,8 @@
 #include "config.h"
 #include "stock.h"
 #include "ui.h"
+#include "usb.h"
+#include "remote.h"
 
 #define STOCK_ID_PAGE ((const uint16_t *)0x0803C000u)   /* stock v1.34 settings */
 #define MCU_UID       ((const uint32_t *)0x1FFFF7E8u)
@@ -43,6 +45,7 @@ static mdp_cal_t cal;
 static uint32_t led_sent = LED_NOT_SENT;    /* colour the P906 last confirmed */
 
 void ui_hal_beep(uint32_t ms) { beep(ms); }
+void remote_hal_write(const char *s) { usb_write(s); }
 
 static void use_link(void)
 {
@@ -79,8 +82,10 @@ static void poll_pd(uint32_t now)
     if (mdp_exchange(req, 0x0D, resp, 30) == XCH_OK && mdp_parse_pd(resp, &pd)) {
         misses = 0;
         ui_pd(&pd);
+        remote_pd(&pd);
     } else if (++misses >= 3) {
         ui_pd(NULL);
+        remote_pd(NULL);
     }
     next = now + (misses >= 3 ? 10000u : 1000u);
 }
@@ -155,6 +160,7 @@ static bool pair(void)
         char b[32];
         snprintf(b, sizeof b, "found %02X%02X%02X%02X ch%u", id[0], id[1], id[2], id[3], link.channel);
         ui_pair_screen(b, COL_OK, -1);
+        uint32_t found = millis();
         link_cfg_t old = cfg, n = cfg;
         memcpy(n.addr, link.addr, 5);
         n.channel = link.channel;
@@ -188,7 +194,9 @@ static bool pair(void)
             cal.valid = false;
             ui_set_id(cfg.id);
             dbg.pair_result = 1;
-            ui_pair_screen("paired!", COL_OK, -1);
+            while (millis() - found < 2000) { }    /* long enough to read "found ..." */
+            snprintf(b, sizeof b, "paired! ch%u", link.channel);
+            ui_pair_screen(b, COL_OK, -1);
             if (ui_sound_on()) { beep(40); delay_ms(120); beep(40); }
         } else {
             cfg = old;
@@ -197,14 +205,30 @@ static bool pair(void)
             ui_pair_screen(b, COL_BAD, -1);
         }
     }
-    delay_ms(ok ? 1200 : 4000);
+    delay_ms(ok ? 3000 : 4000);
     if (!ok && paired) use_link();             /* back to the old link */
     ui_pair_screen(NULL, 0, 0);
     return ok;
 }
 
+/* USB remote control: pass characters in, and act on what happened. */
+static void poll_usb(uint32_t now)
+{
+    char ch;
+    remote_usb(usb_up(), now);
+    if (usb_closed()) remote_dtr(now);
+    remote_local(ui_local(), now);
+    while (!remote_busy() && usb_getc(&ch)) remote_rx(ch, now);
+    remote_tick(now);
+    ui_remote(remote_active());
+    session_mark(remote_unsafe());      /* writes only when it changes */
+    const char *n = remote_notice();
+    if (n) ui_toast(n, remote_active() ? COL_INFO : COL_BAD, now, 4000);
+}
+
 int main(void)
 {
+    usb_init(MCU_UID);
     dbg.magic = 0x4630314Du;
     dbg.core_clock = SystemCoreClock;
     dbg.lcd_id = lcd_init();
@@ -227,6 +251,9 @@ int main(void)
         ui_redraw();
     }
 
+    if (session_was_open()) remote_recover();
+    usb_attach();
+
     int32_t last_m = enc_count(ENC_MENU), last_v = enc_count(ENC_VALUE);
     uint32_t next_poll = 0, next_draw = 0;
     int fails = 0;
@@ -239,12 +266,15 @@ int main(void)
         int dm = (int)(m - last_m), dv = (int)(v - last_v);
         last_m = m; last_v = v;
         if (k || dm || dv) { ui_input(k, dm, dv, now); next_draw = now; }
+        poll_usb(now);
 
         if ((int32_t)(now - next_poll) >= 0 && dbg.radio_ok) {
             next_poll = now + POLL_MS;
             ui_cmd_t c;
-            bool have_cmd = ui_next_cmd(&c, now);
+            bool from_pc = paired && remote_next_cmd(&c, now);
+            bool have_cmd = from_pc || (!remote_pending() && ui_next_cmd(&c, now));   /* the PC's command first */
             if (have_cmd && c.kind == UC_PAIR) {
+                remote_local(UL_EDIT, now);
                 pair();
                 ui_redraw();
                 if (!paired) ui_toast("NOT PAIRED", COL_BAD, millis(), 5000);
@@ -262,6 +292,12 @@ int main(void)
                 else                         mdp_output(req, cfg.id, 0, c.kind == UC_OUT_ON);
                 mdp_status_t st;
                 bool ok = false, out_sent = false;
+                uint8_t sec;
+                if (!have_cmd && remote_watch_due(&sec, now)) {
+                    uint8_t w[32], resp[32];
+                    mdp_req_watch(w, cfg.id, sec);
+                    remote_watch_done(sec, mdp_exchange(w, 0x0E, resp, 30) == XCH_OK && mdp_parse_watch(resp, sec), now);
+                }
                 if (have_cmd && (c.kind == UC_OUT_ON || c.kind == UC_OUT_OFF)) {
                     /* The P906 builds no reply for this command: it re-sends its last
                      * frame, whatever that was. Only delivery counts; the next status
@@ -273,7 +309,7 @@ int main(void)
                 }
                 if (have_cmd) {
                     bool done = ok || out_sent;
-                    ui_cmd_done(&c, done, now);
+                    if (from_pc) remote_cmd_done(done, now); else ui_cmd_done(&c, done, now);
                     if (done) dbg.cmds_ok++; else dbg.cmds_fail++;
                 }
                 if (out_sent) {
@@ -284,6 +320,7 @@ int main(void)
                     dbg.st = st;
                     uint32_t mv = cal.valid ? mdp_out_mV(&st, &cal) : 0, ma = cal.valid ? mdp_out_mA(&st, &cal) : 0;
                     dbg.out_mV = mv; dbg.out_mA = ma;
+                    remote_status(&st, cal.valid, mv, ma, now);
                     ui_status(&st, cal.valid, mv, ma, now);
                     ui_link(true);
                     dbg.linked = 1;
@@ -293,6 +330,7 @@ int main(void)
                     dbg.polls_fail++;
                     if (++fails >= LINK_LOST_FAILS) {
                         ui_link(false);
+                        remote_link(false);
                         dbg.linked = 0;
                         led_link(0);
                         led_sent = LED_NOT_SENT;   /* the P906 may have restarted */
