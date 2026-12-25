@@ -121,7 +121,7 @@ The M01 reads the P906 about 10 times a second, and less often while it is sendi
 
 ### Input limit
 
-The P906 limits the current it draws from its own supply ("Input Current Limit", page 1/6 of its menu). When it reaches that limit, it lowers the output voltage, but **`out` stays `CV` and `err` stays 0**. For example, set to 12 V with a 24 V supply and a 3 A limit, it gave only 7.5 V at 8 A.
+The P906 limits the current it draws from its own supply ("Input Current Limit", page 1/6 of its menu). When it reaches that limit, it lowers the output voltage, but **`out` stays `CV`**. For example, set to 12 V with a 24 V supply and a 3 A limit, it gave only 7.5 V at 8 A.
 
 So compare `v` with `set_v`. If `v` is clearly lower while `out` is `CV`, check `in_a` against the limit. Raise the limit only as far as the P906's supply and its cable allow.
 
